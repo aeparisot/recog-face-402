@@ -1,0 +1,7 @@
+# torch 2.2.2 is the last PyTorch release with Intel (x86_64) Mac; it supports Python 3.8-3.12
+# and was built against NumPy 1.x, so NumPy must stay below 2.
+# abi's pc limits these versions... change to come possibly
+torch==2.2.2
+torchvision==0.17.2
+numpy==1.26.4
+pillow==11.3.0
