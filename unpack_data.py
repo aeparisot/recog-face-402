@@ -85,3 +85,4 @@ def run_extraction():
     folds=split_images(celebrities)
     validate_images(folds,celebrities)
     check_unique(folds)
+    return folds
