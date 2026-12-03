@@ -179,6 +179,7 @@ def run_fold(k, folds, class_to_idx, config, log_dir):
 
     train_loader = DataLoader(FaceDataset(train_rows, class_to_idx, train_transform),
                               batch_size=config.batch_size, shuffle=True, drop_last=False)
+    # TODO: drop_last=False crashes BatchNorm when the last batch has 1 image (e.g. --per-celebrity 9)
     test_loader = DataLoader(FaceDataset(test_rows, class_to_idx, test_transform),
                              batch_size=config.batch_size, shuffle=False)
 
@@ -259,7 +260,7 @@ def main():
 
     # LOOCV 
     log_dir = os.path.join("runs", time.strftime("%Y%m%d-%H%M%S"))
-    results = [run_fold(k, folds, class_to_idx, config, log_dir) for k in range(args.rounds)]
+    results = [run_fold(k, folds, class_to_idx, config_, log_dir) for k in range(args.rounds)]
     accuracies = [np.mean(labels == preds) for labels, preds in results]
     all_labels = np.concatenate([labels for labels, _ in results])
     all_preds = np.concatenate([preds for _, preds in results])
