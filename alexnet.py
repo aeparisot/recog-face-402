@@ -1,7 +1,9 @@
 """
 AlexNet + ArcFace for facial recognition on Celebrity Faces
-Usage:
-    python alexnet.py                      
+Usage (run from the project folder so data/ is found):
+    python alexnet.py                          # full LOOCV (accuracy only, no models saved)
+    python alexnet.py --test-folds 10          # one split: train on folds 1-9, test on 10, save model.pth (float16)
+    python alexnet.py --test-folds 9 10 --train-folds 1 2 3   # pick both sides of the split
 """
 import argparse
 import importlib
@@ -9,7 +11,7 @@ import time
 import math
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 import torch
@@ -168,14 +170,58 @@ def predict(model, head, loader, device):
 
     return np.concatenate(all_labels), np.concatenate(all_preds)
 
-def run_fold(k, folds, class_to_idx, config, log_dir):
-    """ run one round of LOOCV (train on every fold except k)
-    logs training loss and test accuracy on a tensorboard """
+def half_precision(state_dict):
+    """ float32 weights -> float16 (halves the file to ~114 MB); integer buffers such as
+    BatchNorm's num_batches_tracked are kept as they are """
+    return {name: t.detach().cpu().half() if t.is_floating_point() else t.detach().cpu()
+            for name, t in state_dict.items()}
 
-    torch.manual_seed(config.seed + k)
+def full_precision(state_dict):
+    """ undo half_precision: float16 weights -> float32 for training/inference """
+    return {name: t.float() if t.is_floating_point() else t for name, t in state_dict.items()}
 
-    test_rows = folds[k]
-    train_rows = np.concatenate([folds[i] for i in range(config.num_folds) if i != k])
+def save_model(path, model, head, config, class_to_idx):
+    """ save everything needed to rebuild the trained model to a .pth file:
+    the weights of the embedder and the ArcFace head (in float16), the config and the celeb -> index mapping """
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    checkpoint = {
+        "model_state": half_precision(model.state_dict()),
+        "head_state": half_precision(head.state_dict()),
+        "config": asdict(config),
+        # plain str keys (not numpy str_) so torch.load(weights_only=True) accepts the file
+        "class_to_idx": {str(name): int(i) for name, i in class_to_idx.items()},
+    }
+    torch.save(checkpoint, path)
+    print(f"saved model to {path}")
+
+def load_model(path, device=None):
+    """ rebuild a model saved with save_model; returns (model, head, config, class_to_idx)
+    in eval mode, ready for predict() """
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    config_ = config(**checkpoint["config"])
+    config_.device = device or pick_device()  # the saving machine's device may not exist here
+    class_to_idx = checkpoint["class_to_idx"]
+
+    model = AlexNetEmbedder(config_)
+    head = ArcFaceHead(config_, len(class_to_idx))
+    model.load_state_dict(full_precision(checkpoint["model_state"]))
+    head.load_state_dict(full_precision(checkpoint["head_state"]))
+    model.to(config_.device).eval()
+    head.to(config_.device).eval()
+    return model, head, config_, class_to_idx
+
+def train_test(train_folds, test_folds, folds, class_to_idx, config, log_dir, run_name, save_path=None):
+    """ train one fresh model on the folds in train_folds, test it on the folds in test_folds
+    (both are lists of 0-based fold indices and must not overlap)
+    logs training loss and test accuracy on a tensorboard under log_dir/run_name
+    if save_path is given, the trained model is saved there as a .pth file
+    returns (labels, preds, model, head) """
+
+    if set(train_folds) & set(test_folds):
+        raise ValueError(f"train and test folds overlap: {sorted(set(train_folds) & set(test_folds))}")
+
+    train_rows = np.concatenate([folds[i] for i in train_folds])
+    test_rows = np.concatenate([folds[i] for i in test_folds])
 
     train_loader = DataLoader(FaceDataset(train_rows, class_to_idx, train_transform),
                               batch_size=config.batch_size, shuffle=True, drop_last=False)
@@ -183,10 +229,9 @@ def run_fold(k, folds, class_to_idx, config, log_dir):
     test_loader = DataLoader(FaceDataset(test_rows, class_to_idx, test_transform),
                              batch_size=config.batch_size, shuffle=False)
 
-    # new model and head for every fold 
-    # this gives us clean estimates of how the model performs on all data
-    # when it is unseen
-    # TODO: figure out how to train a single model on all folds and evaluate on a held-out test set
+    # new model and head for every call (every LOOCV fold, or one --test-folds split)
+    # in LOOCV this gives us clean estimates of how the model performs on all data when it is unseen;
+    # for a single model, hold out some folds as the test set: --test-folds 10 trains on folds 1-9 and tests on 10
 
     model= AlexNetEmbedder(config).to(config.device)
     head = ArcFaceHead(config, len(class_to_idx)).to(config.device)
@@ -197,8 +242,8 @@ def run_fold(k, folds, class_to_idx, config, log_dir):
     # TODO: try with SGD or lr scheduler
 
     # tb init
-    writer = SummaryWriter(log_dir=os.path.join(log_dir, f"fold_{k +1}"))
-    labels, preds, accuracy = 0, 0, 0 
+    writer = SummaryWriter(log_dir=os.path.join(log_dir, run_name))
+    labels, preds, accuracy = 0, 0, 0
 
     for epoch in range(config.epochs):
         loss = train_one_epoch(model, head, train_loader, loss_fn, opt, config.device)
@@ -207,10 +252,24 @@ def run_fold(k, folds, class_to_idx, config, log_dir):
         # tb writing + cli logging
         writer.add_scalar("train/loss", loss, epoch+1)
         writer.add_scalar("test/accuracy", accuracy, epoch+1)
-        print(f"Fold {k+1}, epoch {epoch+1}/{config.epochs}: loss={loss:.4f}, accuracy={accuracy:.4f}")
+        print(f"{run_name}, epoch {epoch+1}/{config.epochs}: loss={loss:.4f}, accuracy={accuracy:.4f}")
     writer.close() # close the writer (this flushes the logs to disk)
-    print(f"Fold {k+1} left out. Test accuracy: {accuracy:.4f}")
+    print(f"{run_name}: trained on folds {[i+1 for i in train_folds]}, "
+          f"tested on folds {[i+1 for i in test_folds]}. Test accuracy: {accuracy:.4f}")
 
+    if save_path is not None:
+        save_model(save_path, model, head, config, class_to_idx)
+
+    return labels, preds, model, head
+
+def run_fold(k, folds, class_to_idx, config, log_dir):
+    """ run one round of LOOCV (train on every fold except k, test on k)
+    LOOCV models are only for measuring accuracy and are not saved; use --test-folds to keep a model """
+
+    torch.manual_seed(config.seed + k)
+    run_name = f"fold_{k + 1}"
+    train_folds = [i for i in range(config.num_folds) if i != k]
+    labels, preds, _, _ = train_test(train_folds, [k], folds, class_to_idx, config, log_dir, run_name)
     return labels, preds
 
 def subset_folds(folds, per_celebrity):
@@ -237,12 +296,24 @@ def parse_args(defaults):
                         help=f"number of epochs to train (default: {defaults.epochs})")
     parser.add_argument("--rounds", type=int, default=defaults.num_folds,
                         help=f"how many folds to leave out, 1-{defaults.num_folds} (default LOOCV: {defaults.num_folds})")
+    parser.add_argument("--test-folds", type=int, nargs="+",
+                        help=f"skip LOOCV and run one split: test on these folds (1-{defaults.num_folds}); "
+                             "the model is always saved")
+    parser.add_argument("--train-folds", type=int, nargs="+",
+                        help="with --test-folds: train on these folds (default: every fold not tested on)")
 
     args = parser.parse_args()
     if args.quick:
         args.per_celebrity = 2
         args.epochs = 1
         args.rounds = 2
+    if args.train_folds and not args.test_folds:
+        parser.error("--train-folds needs --test-folds")
+    for k in (args.test_folds or []) + (args.train_folds or []):
+        if not 1 <= k <= defaults.num_folds:
+            parser.error(f"fold numbers must be 1-{defaults.num_folds}, got {k}")
+    if args.test_folds and set(args.test_folds) & set(args.train_folds or []):
+        parser.error("--train-folds and --test-folds overlap")
     return args
 
 def main():
@@ -257,9 +328,22 @@ def main():
     celebrities = np.unique(folds[:, :, 1])
     class_to_idx = {name: i for i, name in enumerate(celebrities)}
     print("config:", config_)
-
-    # LOOCV 
     log_dir = os.path.join("runs", time.strftime("%Y%m%d-%H%M%S"))
+
+    # one train/test split instead of LOOCV
+    if args.test_folds:
+        test_folds = [k - 1 for k in args.test_folds]  # cli is 1-based, folds array is 0-based
+        if args.train_folds:
+            train_folds = [k - 1 for k in args.train_folds]
+        else:
+            train_folds = [i for i in range(config_.num_folds) if i not in test_folds]
+        torch.manual_seed(config_.seed)
+        labels, preds, _, _ = train_test(train_folds, test_folds, folds, class_to_idx, config_, log_dir,
+                                         "split", save_path=os.path.join(log_dir, "split", "model.pth"))
+        print(f"Test accuracy: {np.mean(labels == preds):.4f}")
+        return
+
+    # LOOCV
     results = [run_fold(k, folds, class_to_idx, config_, log_dir) for k in range(args.rounds)]
     accuracies = [np.mean(labels == preds) for labels, preds in results]
     all_labels = np.concatenate([labels for labels, _ in results])
@@ -269,7 +353,6 @@ def main():
     print(f"fold std: {np.std(accuracies):.4f}")
 
     # TODO: draw confusion matrix for the report
-    # TODO: save model weights 
 
 if __name__ == "__main__":
     main()
