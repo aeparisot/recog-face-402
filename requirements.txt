@@ -1,7 +1,15 @@
-# torch 2.2.2 is the last PyTorch release with Intel (x86_64) Mac; it supports Python 3.8-3.12
-# and was built against NumPy 1.x, so NumPy must stay below 2.
-# abi's pc limits these versions... change to come possibly
-torch==2.2.2
-torchvision==0.17.2
-numpy==1.26.4
+# Intel (x86_64) Macs: torch 2.2.2 is the last PyTorch release with wheels for this platform.
+# It only ships wheels for Python 3.8-3.12 and was built against NumPy 1.x, so on an Intel Mac
+# you MUST create the venv with Python 3.12 or older (e.g. `python3.12 -m venv .venv`).
+torch==2.2.2; sys_platform == "darwin" and platform_machine == "x86_64"
+torchvision==0.17.2; sys_platform == "darwin" and platform_machine == "x86_64"
+numpy==1.26.4; sys_platform == "darwin" and platform_machine == "x86_64"
+
+# Everyone else (Apple Silicon Macs, Linux, Windows): current PyTorch, which supports Python 3.10-3.14.
+torch>=2.9; sys_platform != "darwin" or platform_machine != "x86_64"
+torchvision>=0.24; sys_platform != "darwin" or platform_machine != "x86_64"
+numpy>=2.0; sys_platform != "darwin" or platform_machine != "x86_64"
+
 pillow==11.3.0
+
+tensorboard
