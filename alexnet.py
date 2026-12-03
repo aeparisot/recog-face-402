@@ -5,6 +5,7 @@ Usage:
 """
 import argparse
 import importlib
+import time
 import math
 import os
 import sys
@@ -211,6 +212,13 @@ def run_fold(k, folds, class_to_idx, config, log_dir):
 
     return labels, preds
 
+def subset_folds(folds, per_celebrity):
+    """ helper for quick test """
+    num_folds, fold_size, _ = folds.shape
+    num_celebs = fold_size // 10
+    blocks = folds.reshape(num_folds, num_celebs, 10, 2)[:, :, :per_celebrity, :]
+    return blocks.reshape(num_folds, num_celebs * per_celebrity, 2)
+
 def confusion_matrix(labels, preds, num_classes):
     """ rows are true, columns are predicted """
     mat = np.zeros((num_classes, num_classes), dtype=int)
@@ -236,3 +244,31 @@ def parse_args(defaults):
         args.rounds = 2
     return args
 
+def main():
+    args = parse_args(config())
+    config_ = config(epochs=args.epochs)
+    np.random.seed(config_.seed)
+
+    folds = run_extraction()
+    if args.per_celebrity < 10:
+        folds = subset_folds(folds, args.per_celebrity)
+
+    celebrities = np.unique(folds[:, :, 1])
+    class_to_idx = {name: i for i, name in enumerate(celebrities)}
+    print("config:", config_)
+
+    # LOOCV 
+    log_dir = os.path.join("runs", time.strftime("%Y%m%d-%H%M%S"))
+    results = [run_fold(k, folds, class_to_idx, config, log_dir) for k in range(args.rounds)]
+    accuracies = [np.mean(labels == preds) for labels, preds in results]
+    all_labels = np.concatenate([labels for labels, _ in results])
+    all_preds = np.concatenate([preds for _, preds in results])
+
+    print(f"Average accuracy over {args.rounds} folds: {np.mean(all_labels == all_preds):.4f}")
+    print(f"fold std: {np.std(accuracies):.4f}")
+
+    # TODO: draw confusion matrix for the report
+    # TODO: save model weights 
+
+if __name__ == "__main__":
+    main()
