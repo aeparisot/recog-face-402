@@ -16,6 +16,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
 from torchvision import models, transforms
+from torch.utils.tensorboard import SummaryWriter
 from PIL import Image
 
 from unpack_data import run_extraction
@@ -62,7 +63,7 @@ class config:
     num_folds: int = 10
     batch_size: int = 32
     epochs: int = 10
-    learning_rate: float = 1e-4
+    lr: float = 1e-4
     freeze_features: bool = False  # True = only train the classifier layers and the embedding
 
     embedding_dim: int = 512  # size of the face embedding
@@ -153,7 +154,7 @@ def predict(model, head, loader, device):
     model.eval()
     head.eval()
     all_labels, all_preds = [], []
-    with torch.nograd():
+    with torch.no_grad():
         for images, labels in loader:
             pred = head.cosine(model(images.to(device))).argmax(dim=1)
             all_labels.append(labels.numpy())
@@ -170,11 +171,68 @@ def run_fold(k, folds, class_to_idx, config, log_dir):
     """ run one round of LOOCV (train on every fold except k)
     logs training loss and test accuracy on a tensorboard """
 
-    torch.maunal_seed(config.seed + k)
+    torch.manual_seed(config.seed + k)
 
     test_rows = folds[k]
-    train_rows = np.concatenate([for i in range(config.num_folds) if i != k])
+    train_rows = np.concatenate([folds[i] for i in range(config.num_folds) if i != k])
 
-    train_loader = DataLoader(FaceDataset(train_rows, class_to_idx, train_transform)),
-                                batch_size=config.batch_size, shuffle=True, drop_last=False)
-    
+    train_loader = DataLoader(FaceDataset(train_rows, class_to_idx, train_transform),
+                              batch_size=config.batch_size, shuffle=True, drop_last=False)
+    test_loader = DataLoader(FaceDataset(test_rows, class_to_idx, test_transform),
+                             batch_size=config.batch_size, shuffle=False)
+
+    # new model and head for every fold 
+    # this gives us clean estimates of how the model performs on all data
+    # when it is unseen
+    # TODO: figure out how to train a single model on all folds and evaluate on a held-out test set
+
+    model= AlexNetEmbedder(config).to(config.device)
+    head = ArcFaceHead(config, len(class_to_idx)).to(config.device)
+    loss_fn = nn.CrossEntropyLoss() # arcface uses standard ce
+    trainable= [p for p in list(model.parameters()) + list(head.parameters()) if p.requires_grad]
+    opt = torch.optim.Adam(trainable, lr=config.lr)
+
+    # TODO: try with SGD or lr scheduler
+
+    # tb init
+    writer = SummaryWriter(log_dir=os.path.join(log_dir, f"fold_{k +1}"))
+    labels, preds, accuracy = 0, 0, 0 
+
+    for epoch in range(config.epochs):
+        loss = train_one_epoch(model, head, train_loader, loss_fn, opt, config.device)
+        labels, preds = predict(model, head, test_loader, config.device)
+        accuracy = (labels == preds).mean()
+        # tb writing + cli logging
+        writer.add_scalar("train/loss", loss, epoch+1)
+        writer.add_scalar("test/accuracy", accuracy, epoch+1)
+        print(f"Fold {k+1}, epoch {epoch+1}/{config.epochs}: loss={loss:.4f}, accuracy={accuracy:.4f}")
+    writer.close() # close the writer (this flushes the logs to disk)
+    print(f"Fold {k+1} left out. Test accuracy: {accuracy:.4f}")
+
+    return labels, preds
+
+def confusion_matrix(labels, preds, num_classes):
+    """ rows are true, columns are predicted """
+    mat = np.zeros((num_classes, num_classes), dtype=int)
+    np.add.at(mat, (labels, preds), 1)
+    return mat
+
+def parse_args(defaults):
+    """ this gives us the ability to override the training defaults from the command line """
+    parser = argparse.ArgumentParser(description="Train AlexNet + ArcFace on Celebrity Faces")
+    parser.add_argument("--quick", action="store_true", 
+                        help="run a quick test, same as --per-celebrity 2 --epochs 1 --rounds 2",)
+    parser.add_argument("--per-celebrity", type=int, default=10,
+                        help="number of images per celebrity to use for training (default: 10)")
+    parser.add_argument("--epochs", type=int, default=defaults.epochs,
+                        help=f"number of epochs to train (default: {defaults.epochs})")
+    parser.add_argument("--rounds", type=int, default=defaults.num_folds,
+                        help=f"how many folds to leave out, 1-{defaults.num_folds} (default LOOCV: {defaults.num_folds})")
+
+    args = parser.parse_args()
+    if args.quick:
+        args.per_celebrity = 2
+        args.epochs = 1
+        args.rounds = 2
+    return args
+
