@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
-from torchvision import models
+from torchvision import models, transforms
 from PIL import Image
 
 from unpack_data import run_extraction
@@ -23,7 +23,20 @@ from unpack_data import run_extraction
 np.random.seed(42)
 torch.manual_seed(42)
 
-from preprocessing import train_transform, test_transform
+# image processing for AlexNet
+img_dim = (224, 224)
+imgnet_mean = [0.485, 0.456, 0.406]
+imgnet_std = [0.229, 0.224, 0.225]
+
+train_transform = transforms.Compose([
+    transforms.Resize(img_dim),
+    transforms.ToTensor(),  # pil image -> tensor
+    transforms.Normalize(imgnet_mean, imgnet_std),])
+
+test_transform = transforms.Compose([
+    transforms.Resize(img_dim),
+    transforms.ToTensor(),
+    transforms.Normalize(imgnet_mean, imgnet_std),])
 
 folds = 10
 batch_size = 32
@@ -92,3 +105,31 @@ class AlexNetEmbedder(nn.Module):
     def forward(self, images):
         return self.bn(self.backbone(images))
 
+class ArcFaceHead(nn.Module):
+    """from the paper, loss is a softmax over s*cos(theta+m) for true and s*cos(theta) for all other classes"""
+
+    def __init__(self, config, num_classes):
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(num_classes, config.embedding_dim))  # one center per celebrity
+        nn.init.xavier_uniform_(self.weight)
+        self.scale = config.arcface_scale
+        margin = config.arcface_margin
+        self.cos_m = math.cos(margin)
+        self.sin_m = math.sin(margin)
+        # when theta + m would go past pi, cos(theta + m) stops decreasing; fall back to a linear penalty
+        self.threshold = math.cos(math.pi - margin)
+        self.fallback = math.sin(math.pi - margin) * margin
+
+    def cosine(self, embeddings):
+        """Cosine similarity between each embedding and each celebrity center, shape (batch, num_classes)."""
+        return F.linear(F.normalize(embeddings), F.normalize(self.weight)).clamp(-1 + 1e-7, 1 - 1e-7)
+
+    def forward(self, embeddings, labels):
+        cos = self.cosine(embeddings)
+        sin = torch.sqrt(1.0 - cos ** 2)
+        cos_plus_m = cos * self.cos_m - sin * self.sin_m  # cos(theta + m)
+        cos_plus_m = torch.where(cos > self.threshold, cos_plus_m, cos - self.fallback)
+
+        is_target = F.one_hot(labels, num_classes=cos.size(1)).bool()
+        logits = torch.where(is_target, cos_plus_m, cos)  # margin only on the true celebrity
+        return logits * self.scale
