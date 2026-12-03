@@ -11,3 +11,5 @@ torchvision>=0.24; sys_platform != "darwin" or platform_machine != "x86_64"
 numpy>=2.0; sys_platform != "darwin" or platform_machine != "x86_64"
 
 pillow==11.3.0
+
+tensorboard
