@@ -54,7 +54,7 @@ def pick_device():
     return "cpu"
 
 @dataclass
-class run_config:
+class config:
     """settings for the run"""
     # tuning needed
     
@@ -133,3 +133,48 @@ class ArcFaceHead(nn.Module):
         is_target = F.one_hot(labels, num_classes=cos.size(1)).bool()
         logits = torch.where(is_target, cos_plus_m, cos)  # margin only on the true celebrity
         return logits * self.scale
+
+def train_one_epoch(model, head, loader, loss_fn, 
+                    optimizer, device):
+    model.train()
+    head.train()
+    total_loss = 0.0
+    for images, labels in loader:
+        images, labels = images.to(device), labels.to(device)
+        optimizer.zero_grad()
+        loss = loss_fn(head(model(images), labels), labels)
+        loss.backward()
+        optimizer.step()
+        total_loss += loss.item() * images.size(0)
+    return total_loss / len(loader.dataset)
+
+def predict(model, head, loader, device):
+    """ predict celeb with the highest cosine similarity """
+    model.eval()
+    head.eval()
+    all_labels, all_preds = [], []
+    with torch.nograd():
+        for images, labels in loader:
+            pred = head.cosine(model(images.to(device))).argmax(dim=1)
+            all_labels.append(labels.numpy())
+            all_preds.append(pred.cpu().numpy())
+
+    # TODO: optionally evaluate as verification instead: 
+    # compare test embeddings with the mean
+    # training embedding of each celebrity, or 
+    # score same/different pairs with a cosine threshold
+
+    return np.concatenate(all_labels), np.concatenate(all_preds)
+
+def run_fold(k, folds, class_to_idx, config, log_dir):
+    """ run one round of LOOCV (train on every fold except k)
+    logs training loss and test accuracy on a tensorboard """
+
+    torch.maunal_seed(config.seed + k)
+
+    test_rows = folds[k]
+    train_rows = np.concatenate([for i in range(config.num_folds) if i != k])
+
+    train_loader = DataLoader(FaceDataset(train_rows, class_to_idx, train_transform)),
+                                batch_size=config.batch_size, shuffle=True, drop_last=False)
+    
