@@ -193,7 +193,7 @@ class AlexNetEmbedderTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.config = alexnet.run_config(device="cpu")
+        cls.config = alexnet.config(device="cpu")
         cls.model = alexnet.AlexNetEmbedder(cls.config)
 
     def test_last_layer_replaced(self):
@@ -230,7 +230,7 @@ class AlexNetEmbedderTests(unittest.TestCase):
             self.model(torch.randn(1, 3, 224, 224))
 
     def test_freeze_features(self):
-        frozen = alexnet.AlexNetEmbedder(alexnet.run_config(device="cpu", freeze_features=True))
+        frozen = alexnet.AlexNetEmbedder(alexnet.config(device="cpu", freeze_features=True))
         self.assertTrue(all(not p.requires_grad for p in frozen.backbone.features.parameters()))
         self.assertTrue(all(p.requires_grad for p in frozen.backbone.classifier.parameters()))
         self.assertTrue(all(p.requires_grad for p in frozen.bn.parameters()))
