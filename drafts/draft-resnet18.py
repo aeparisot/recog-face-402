@@ -1,11 +1,10 @@
 """
-AlexNet or ResNet + ArcFace for facial recognition on Celebrity Faces
+ResNet-18 + ArcFace for facial recognition on Celebrity Faces
 Usage (run from the project folder so data/ is found):
-    python drafts/draft-alexnet.py                          # full LOOCV (accuracy only, no models saved)
-    python drafts/draft-alexnet.py --test-folds 10          # one split: train on folds 1-9, test on 10, save model.pth (float16)
-    python drafts/draft-alexnet.py --test-folds 9 10 --train-folds 1 2 3   # pick both sides of the split
-    python drafts/draft-alexnet.py --backbone resnet18      # fine-tune ResNet-18 instead of AlexNet (or resnet50)
-    python drafts/draft-alexnet.py --no-crop                # use the full photos instead of the face crops
+    python drafts/draft-resnet18.py                          # full LOOCV (accuracy only, no models saved)
+    python drafts/draft-resnet18.py --test-folds 10          # one split: train on folds 1-9, test on 10, save model.pth (float16)
+    python drafts/draft-resnet18.py --test-folds 9 10 --train-folds 1 2 3   # pick both sides of the split
+    python drafts/draft-resnet18.py --no-crop                # use the full photos instead of the face crops
 """
 import argparse
 import importlib
@@ -31,7 +30,7 @@ run_extraction = importlib.import_module("draft-unpack_data").run_extraction
 np.random.seed(42)
 torch.manual_seed(42)
 
-# image processing for AlexNet
+# image processing for the ImageNet-pretrained ResNet-18
 img_dim = (224, 224)
 imgnet_mean = [0.485, 0.456, 0.406]
 imgnet_std = [0.229, 0.224, 0.225]
@@ -71,8 +70,7 @@ class config:
     batch_size: int = 32
     epochs: int = 10
     lr: float = 1e-4
-    backbone: str = "alexnet"  # "alexnet", "resnet18" or "resnet50" (all ImageNet-pretrained)
-    freeze_features: bool = False  # True = only train the embedding layers (alexnet: classifier, resnet: fc)
+    freeze_features: bool = False  # True = only train the new fc embedding layer
     crop_faces: bool = True  # train/test on the YuNet face crops (data/Celebrity Faces Cropped) instead of full photos
 
     embedding_dim: int = 512  # size of the face embedding
@@ -97,57 +95,28 @@ class FaceDataset(Dataset):
         image = Image.open(self.paths[idx]).convert("RGB")
         return self.transform(image), int(self.labels[idx])
 
-class AlexNetEmbedder(nn.Module):
-    """Pretrained AlexNet whose last layer outputs a face embedding instead of 1000 ImageNet scores."""
-
-    def __init__(self, config):
-        super().__init__()
-        self.backbone = models.alexnet(weights=models.AlexNet_Weights.IMAGENET1K_V1)
-
-        if config.freeze_features:
-            for param in self.backbone.features.parameters():
-                param.requires_grad = False
-
-        # replace the last layer (4096 -> 1000 classes) with 4096 -> embedding
-        self.backbone.classifier[6] = nn.Linear(self.backbone.classifier[6].in_features, config.embedding_dim)
-        self.bn = nn.BatchNorm1d(config.embedding_dim)  # common in ArcFace models, stabilizes the embedding
-
-    def forward(self, images):
-        return self.bn(self.backbone(images))
-
-RESNETS = {
-    "resnet18": (models.resnet18, models.ResNet18_Weights.IMAGENET1K_V1),  # ~11M parameters
-    "resnet50": (models.resnet50, models.ResNet50_Weights.IMAGENET1K_V2),  # ~24M parameters
-}
-BACKBONES = ["alexnet", *RESNETS]
-
 class ResNetEmbedder(nn.Module):
-    """Pretrained ResNet whose final fc layer outputs a face embedding instead of 1000 ImageNet scores.
-    Same interface as AlexNetEmbedder: images (N, 3, 224, 224) -> BatchNorm'd embeddings (N, embedding_dim)."""
+    """Pretrained ResNet-18 (~11M parameters) whose final fc layer outputs a face embedding instead of
+    1000 ImageNet scores: images (N, 3, 224, 224) -> BatchNorm'd embeddings (N, embedding_dim)."""
 
     def __init__(self, config):
         super().__init__()
-        build, weights = RESNETS[config.backbone]
-        self.backbone = build(weights=weights)
+        self.backbone = models.resnet18(weights=models.ResNet18_Weights.IMAGENET1K_V1)
 
         if config.freeze_features:  # everything except the new fc layer
             for param in self.backbone.parameters():
                 param.requires_grad = False
 
-        # replace the last layer (512 or 2048 -> 1000 classes) with -> embedding (new layers are trainable)
+        # replace the last layer (512 -> 1000 classes) with 512 -> embedding (new layers are trainable)
         self.backbone.fc = nn.Linear(self.backbone.fc.in_features, config.embedding_dim)
-        self.bn = nn.BatchNorm1d(config.embedding_dim)
+        self.bn = nn.BatchNorm1d(config.embedding_dim)  # common in ArcFace models, stabilizes the embedding
 
     def forward(self, images):
         return self.bn(self.backbone(images))
 
 def build_embedder(config):
-    """ the embedding network named by config.backbone """
-    if config.backbone == "alexnet":
-        return AlexNetEmbedder(config)
-    if config.backbone in RESNETS:
-        return ResNetEmbedder(config)
-    raise ValueError(f"unknown backbone {config.backbone!r}, choose from {BACKBONES}")
+    """ the ResNet-18 embedding network """
+    return ResNetEmbedder(config)
 
 class ArcFaceHead(nn.Module):
     """from the paper, loss is a softmax over s*cos(theta+m) for true and s*cos(theta) for all other classes"""
@@ -211,7 +180,7 @@ def predict(model, head, loader, device):
     return np.concatenate(all_labels), np.concatenate(all_preds)
 
 def half_precision(state_dict):
-    """ float32 weights -> float16 (halves the file to ~114 MB); integer buffers such as
+    """ float32 weights -> float16 (halves the file to ~23 MB); integer buffers such as
     BatchNorm's num_batches_tracked are kept as they are """
     return {name: t.detach().cpu().half() if t.is_floating_point() else t.detach().cpu()
             for name, t in state_dict.items()}
@@ -238,7 +207,10 @@ def load_model(path, device=None):
     """ rebuild a model saved with save_model; returns (model, head, config, class_to_idx)
     in eval mode, ready for predict() """
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    config_ = config(**checkpoint["config"])
+    saved = dict(checkpoint["config"])
+    if saved.pop("backbone", "resnet18") != "resnet18":
+        raise ValueError(f"{path} was not trained with ResNet-18; only resnet18 is supported now")
+    config_ = config(**saved)
     config_.device = device or pick_device()  # the saving machine's device may not exist here
     class_to_idx = checkpoint["class_to_idx"]
 
@@ -327,9 +299,7 @@ def confusion_matrix(labels, preds, num_classes):
 
 def parse_args(defaults):
     """ this gives us the ability to override the training defaults from the command line """
-    parser = argparse.ArgumentParser(description="Train AlexNet + ArcFace on Celebrity Faces")
-    parser.add_argument("--backbone", choices=BACKBONES, default=defaults.backbone,
-                        help=f"pretrained network to fine-tune (default: {defaults.backbone})")
+    parser = argparse.ArgumentParser(description="Train ResNet-18 + ArcFace on Celebrity Faces")
     parser.add_argument("--no-crop", action="store_true",
                         help="use the full photos instead of the face crops")
     parser.add_argument("--quick", action="store_true", 
@@ -362,7 +332,7 @@ def parse_args(defaults):
 
 def main():
     args = parse_args(config())
-    config_ = config(epochs=args.epochs, crop_faces=not args.no_crop, backbone=args.backbone)
+    config_ = config(epochs=args.epochs, crop_faces=not args.no_crop)
     np.random.seed(config_.seed)
 
     folds = run_extraction(cropped=config_.crop_faces)
