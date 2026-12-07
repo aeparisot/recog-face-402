@@ -95,7 +95,7 @@ def crop_matrix(face, out_size = crop_size, margin=crop_margin):
     scale = out_size / side
 
     cos, sin = np.cos(-angle) * scale, np.sin(-angle) * scale
-    linea = np.array([[cos, -sin], [sin, cos])
+    linea = np.array([[cos, -sin], [sin, cos]])
     shift = out_size / 2 - linar @ center
     return np.hstack([linar, shift[:, None]]).astype(np.float32)
 
@@ -161,11 +161,6 @@ def crop_dataset(celebrities):
     return counts
             
                                          
-        
-            
-            
-        
-
 def run_extraction():
     try:
         extract_files(zip_path_file)
