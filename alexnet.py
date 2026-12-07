@@ -1,12 +1,14 @@
 """
 AlexNet + ArcFace for facial recognition on Celebrity Faces
 Usage (run from the project folder so data/ is found):
-    python alexnet.py
+    python drafts/draft-alexnet.py                          
     -> full LOOCV (accuracy only, no models saved)
-    python alexnet.py --test-folds 10
+    python drafts/draft-alexnet.py --test-folds 10          
     -> one split: train on folds 1-9, test on 10, save model.pth (float16)
-    python alexnet.py --test-folds 9 10 --train-folds 1 2 3
+    python drafts/draft-alexnet.py --test-folds 9 10 --train-folds 1 2 3   
     -> pick both sides of the split
+    python drafts/draft-alexnet.py --no-crop   
+    -> use the full photos instead of the face crops
 """
 import argparse
 import importlib
@@ -71,7 +73,7 @@ class config:
     epochs: int = 10
     lr: float = 1e-4
     freeze_features: bool = False  # True = only train the classifier layers and the embedding
-
+    crop_faces: bool = True #train/test on YuNet face crops
     embedding_dim: int = 512  # size of the face embedding
     arcface_scale: float = 30.0  # s: radius of the hypersphere the cosines are scaled to
     arcface_margin: float = 0.5  # m: angular margin in radians (TODO: try ~0.2-0.3 if training does not converge)
