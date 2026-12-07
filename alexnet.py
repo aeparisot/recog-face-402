@@ -326,7 +326,7 @@ def main():
     config_ = config(epochs=args.epochs)
     np.random.seed(config_.seed)
 
-    folds = run_extraction()
+    folds = run_extraction(cropped=True)
     if args.per_celebrity < 10:
         folds = subset_folds(folds, args.per_celebrity)
 

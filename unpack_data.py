@@ -137,34 +137,54 @@ def crop_face(detector, path, out_size=crop_size, margin=crop_margin):
                              borderValue=(0,0,0))
     return cropped, status
 
-def crop_dataset(celebrities):
-    """ crop every image in the data path """
-    detector = cv2.FaceDetectorYN.create(yunet_model, "", 
-                                        (320, 320), score_threshold=.6)
-    counts, report = {}
-    for celebrity in celebrities:
-        for filename in list_images(celebrities):
-            os.makedirs(os.path.join(cropped_path, celebrity, filename), exist_ok=True)
-            if os.path.exists(out_path):
-                continue
+def missing_crops(celebs):
+    """ (celeb, filename) for every image 
+    that hasn't been cropped yet """
+    missings = []
+    for celeb in celebs:
+        for filename in list_images(celeb):
+            if not os.path.exists(os.path.join(cropped_path, 
+                                               celeb, filename)):
+                missings.append((celeb, filename))
+    return missings
 
-            cropped, status = crop_face(dector, os.path.join(data_path, 
-                                                             celebrity, filename))
-            cv2.imwrite(out_path, cropped, [cv2.IMWRITE_JPEG_QUALITY, 95])
-            counts[status] = counts.get(status, 0) + 1
-            report.append(str(celebrity, " ", filename, " ", status))
+def is_cropped(celebs):
+    """ true when every img already has a cropped path """
+    return not missing_crops(celebs)
+
+def crop_dataset(celebrities, overwrite=False):
+    """ crop every image in data_path into cropped_path (same celebrity/file names) and write
+    crop_report.csv listing which images had a face. Images already cropped are skipped unless overwrite.
+    returns {status: count} for the images cropped in this call """
+    import cv2
+
+    detector = cv2.FaceDetectorYN.create(yunet_model_path, "", (320, 320), score_threshold=0.6)
+    todo = ([(c, f) for c in celebrities for f in list_images(c)] if overwrite
+            else missing_crops(celebrities))
+    counts, report = {}, []
+    for celebrity, filename in todo:
+        os.makedirs(os.path.join(cropped_path, celebrity), exist_ok=True)
+        cropped, status = crop_face(detector, os.path.join(data_path, celebrity, filename))
+        cv2.imwrite(os.path.join(cropped_path, celebrity, filename), cropped, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        counts[status] = counts.get(status, 0) + 1
+        report.append(f"{celebrity},{filename},{status}")
     if report:
-        with open(os.path.join(cropped_path, "crop_report.csv"), 
-                  "w" if overwrite else "a") as f:
+        with open(os.path.join(cropped_path, "crop_report.csv"), "w" if overwrite else "a") as f:
             f.write("\n".join(report) + "\n")
-            
     return counts
             
                                          
-def run_extraction():
+def run_extraction(cropped=False):
+    """ folds of (image_path, celebrity); with cropped=True the paths point at the face crops
+    (made on the first call), with exactly the same images in the same folds """
     try:
         extract_files(zip_path_file)
     except FileNotFoundError:
         pass  # no zip file: the data folder is already extracted
     celebrities = check_celebrities()
-    return split_images(celebrities)
+    folds = split_images(celebrities)
+    if cropped:
+        if not is_cropped(celebrities):  # only needs OpenCV + the YuNet model when crops are missing
+            crop_dataset(celebrities)
+        folds[:, :, 0] = np.char.replace(folds[:, :, 0], data_path, cropped_path, count=1)
+    return folds
