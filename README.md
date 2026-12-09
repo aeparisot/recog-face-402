@@ -4,7 +4,7 @@ Face recognition on Celebrity Faces: a pretrained **ResNet-18** backbone produce
 
 ## TODO
 
-- [ ] Draw the confusion matrix for the report (in `resnet18.py`)
+- [x] Draw the confusion matrix for the report (in `resnet18.py`, see [Confusion matrix](#confusion-matrix))
 
 ## Model
 
@@ -51,6 +51,15 @@ python resnet18.py --test-folds 9 10 --train-folds 1 2 3   # choose the training
 ```
 
 The training and test folds must not overlap. The trained model is always saved to `runs/<timestamp>/split/model.pth`.
+
+## Confusion matrix
+
+Every run saves a confusion matrix for the report:
+
+- LOOCV: `runs/<timestamp>/confusion_matrix.png`, pooled over all left-out folds, so each image is predicted once by a model that never saw it
+- `--test-folds`: `runs/<timestamp>/split/confusion_matrix.png`, for the held-out folds
+
+Rows are the true celebrity, columns the prediction. Each cell shows its count, the shading is the row-normalized rate, and the title shows the overall accuracy. The raw counts are saved next to it as `confusion_matrix.csv`. The PNG is drawn with matplotlib.
 
 ## Saving and loading models
 

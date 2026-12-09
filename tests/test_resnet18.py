@@ -246,5 +246,31 @@ class ResNetEmbedderTests(unittest.TestCase):
         self.assertTrue(all(p.requires_grad for p in self.model.parameters()))
 
 
+class ConfusionMatrixTests(unittest.TestCase):
+    """confusion_matrix counts, and the png/csv written by save_confusion_matrix."""
+
+    def test_counts(self):
+        mat = resnet18.confusion_matrix(np.array([0, 0, 1, 2, 2]), np.array([0, 1, 1, 2, 0]), 3)
+        np.testing.assert_array_equal(mat, [[1, 1, 0], [0, 1, 0], [1, 0, 1]])
+
+    def test_png_and_csv_written(self):
+        class_to_idx = {"Brad Pitt": 1, "Angelina Jolie": 0, "Robert Downey Jr": 2}
+        labels, preds = np.array([0, 0, 1, 2, 2]), np.array([0, 1, 1, 2, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mat = resnet18.save_confusion_matrix(labels, preds, class_to_idx, tmp, title="test")
+            with Image.open(os.path.join(tmp, "confusion_matrix.png")) as img:
+                self.assertEqual(img.format, "PNG")
+                self.assertGreater(img.size[0], 500)
+            lines = open(os.path.join(tmp, "confusion_matrix.csv")).read().splitlines()
+        # classes come out in class index order, not dict order
+        self.assertEqual(lines[0].split(",")[1:], ["Angelina Jolie", "Brad Pitt", "Robert Downey Jr"])
+        self.assertEqual(lines[3], "Robert Downey Jr,1,0,1")
+        self.assertEqual(mat.sum(), 5)
+
+    def test_shape_mismatch_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+            resnet18.plot_confusion_matrix(np.zeros((2, 2)), ["a", "b", "c"], os.path.join(tmp, "x.png"))
+
+
 if __name__ == "__main__":
     unittest.main()
