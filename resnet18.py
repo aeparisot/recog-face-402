@@ -236,9 +236,9 @@ def train_test(train_folds, test_folds, folds, class_to_idx, config, log_dir, ru
     train_rows = np.concatenate([folds[i] for i in train_folds])
     test_rows = np.concatenate([folds[i] for i in test_folds])
 
+    lone_last_batch = len(train_rows) % config.batch_size == 1
     train_loader = DataLoader(FaceDataset(train_rows, class_to_idx, train_transform),
-                              batch_size=config.batch_size, shuffle=True, drop_last=False)
-    # TODO: drop_last=False crashes BatchNorm when the last batch has 1 image (e.g. --per-celebrity 9)
+                              batch_size=config.batch_size, shuffle=True, drop_last=lone_last_batch)
     test_loader = DataLoader(FaceDataset(test_rows, class_to_idx, test_transform),
                              batch_size=config.batch_size, shuffle=False)
 
