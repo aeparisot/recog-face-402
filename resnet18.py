@@ -9,6 +9,8 @@ Usage (run from the project folder so data/ is found):
     -> one split: train on folds 1-9, test on 10, save model.pth (float16)
     python resnet18.py --test-folds 9 10 --train-folds 1 2 3
     -> pick both sides of the split
+    python resnet18.py --summary results/<run>/confusion_matrix.csv
+    -> no training: per-celebrity accuracy and most confused pairs from a saved matrix
 Training uses the YuNet face crops; set crop_faces=False in config for the full photos.
 Both modes save confusion_matrix.png (report figure), confusion_matrix.csv (raw counts) and
 confusion_summary.txt (per-celebrity accuracy, most confused pairs) to the run folder.
@@ -387,6 +389,16 @@ def summarize_confusion(mat, class_names, path, top_k=10):
     print("\n".join(lines))
     return path
 
+def read_confusion_csv(path):
+    """ load a confusion_matrix.csv written by save_confusion_matrix; returns (mat, class_names) """
+    with open(path) as f:
+        rows = [line.rstrip("\n").split(",") for line in f if line.strip()]
+    class_names = rows[0][1:]
+    mat = np.array([[int(v) for v in row[1:]] for row in rows[1:]], dtype=int)
+    if mat.shape != (len(class_names), len(class_names)):
+        raise ValueError(f"{path}: matrix is {mat.shape} but there are {len(class_names)} class names")
+    return mat, class_names
+
 def parse_args(defaults):
     """ this gives us the ability to override the training defaults from the command line """
     parser = argparse.ArgumentParser(description="Train ResNet-18 + ArcFace on Celebrity Faces")
@@ -403,6 +415,8 @@ def parse_args(defaults):
                              "the model is always saved")
     parser.add_argument("--train-folds", type=int, nargs="+",
                         help="with --test-folds: train on these folds (default: every fold not tested on)")
+    parser.add_argument("--summary", metavar="CSV",
+                        help="no training: write confusion_summary.txt next to a saved confusion_matrix.csv")
 
     args = parser.parse_args()
     if args.quick:
@@ -420,6 +434,10 @@ def parse_args(defaults):
 
 def main():
     args = parse_args(config())
+    if args.summary:
+        mat, class_names = read_confusion_csv(args.summary)
+        summarize_confusion(mat, class_names, os.path.join(os.path.dirname(args.summary), "confusion_summary.txt"))
+        return
     config_ = config(epochs=args.epochs)
     np.random.seed(config_.seed)
 

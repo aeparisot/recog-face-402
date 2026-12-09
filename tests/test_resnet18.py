@@ -284,6 +284,15 @@ class ConfusionMatrixTests(unittest.TestCase):
         self.assertLess(text.index("C "), text.index("A "))
         self.assertIn("A <-> B: 3", text)
 
+    def test_csv_round_trip(self):
+        class_to_idx = {"Brad Pitt": 1, "Angelina Jolie": 0, "Robert Downey Jr": 2}
+        labels, preds = np.array([0, 0, 1, 2, 2]), np.array([0, 1, 1, 2, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mat = resnet18.save_confusion_matrix(labels, preds, class_to_idx, tmp, title="test")
+            loaded, names = resnet18.read_confusion_csv(os.path.join(tmp, "confusion_matrix.csv"))
+        np.testing.assert_array_equal(loaded, mat)
+        self.assertEqual(names, ["Angelina Jolie", "Brad Pitt", "Robert Downey Jr"])
+
     def test_shape_mismatch_rejected(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
             resnet18.plot_confusion_matrix(np.zeros((2, 2)), ["a", "b", "c"], os.path.join(tmp, "x.png"))
