@@ -10,6 +10,7 @@ Usage (run from the project folder so data/ is found):
     python resnet18.py --test-folds 9 10 --train-folds 1 2 3
     -> pick both sides of the split
 Training uses the YuNet face crops; set crop_faces=False in config for the full photos.
+Both modes save confusion_matrix.png (report figure) and confusion_matrix.csv (raw counts) to the run folder.
 """
 import argparse
 import importlib
@@ -27,6 +28,9 @@ from torch.utils.data import Dataset, DataLoader
 from torchvision import models, transforms
 from torch.utils.tensorboard import SummaryWriter
 from PIL import Image
+import matplotlib
+matplotlib.use("Agg")  # write files only, no window (works on servers without a display)
+import matplotlib.pyplot as plt
 
 from unpack_data import run_extraction
 
@@ -294,6 +298,58 @@ def confusion_matrix(labels, preds, num_classes):
     np.add.at(mat, (labels, preds), 1)
     return mat
 
+def plot_confusion_matrix(mat, class_names, path, title="Confusion matrix"):
+    """ save the confusion matrix as a png (rows = true celebrity, columns = predicted)
+    each cell shows its count; the color is the row-normalized rate, so a dark diagonal means
+    every image of that celebrity was recognized. the title shows the overall accuracy """
+    mat = np.asarray(mat)
+    n = len(class_names)
+    if mat.shape != (n, n):
+        raise ValueError(f"matrix is {mat.shape} but there are {n} class names")
+
+    rows = mat.sum(axis=1, keepdims=True)
+    rates = np.divide(mat, rows, out=np.zeros(mat.shape), where=rows > 0)
+    total = mat.sum()
+    accuracy = np.trace(mat) / total if total else 0.0
+
+    size = max(6, 0.5 * n + 3)
+    fig, ax = plt.subplots(figsize=(size + 1.5, size))
+    im = ax.imshow(rates, cmap="Blues", vmin=0, vmax=1)
+    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="fraction of the true celebrity's images")
+
+    ax.set_xticks(range(n))
+    ax.set_yticks(range(n))
+    ax.set_xticklabels(class_names, rotation=90)
+    ax.set_yticklabels(class_names)
+    ax.set_xlabel("Predicted")
+    ax.set_ylabel("True")
+    ax.set_title(f"{title} (accuracy {accuracy:.1%}, n={total})")
+    for i in range(n):
+        for j in range(n):
+            if mat[i, j]:
+                ax.text(j, i, str(mat[i, j]), ha="center", va="center", fontsize=9,
+                        color="white" if rates[i, j] > 0.5 else "black")
+
+    fig.tight_layout()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)  # free the figure; LOOCV and repeated runs would otherwise pile them up
+    print(f"saved confusion matrix to {path}")
+    return path
+
+def save_confusion_matrix(labels, preds, class_to_idx, out_dir, title="Confusion matrix"):
+    """ build the confusion matrix from predict() output and save it to out_dir as
+    confusion_matrix.png (figure for the report) and confusion_matrix.csv (the raw counts) """
+    class_names = [name for name, _ in sorted(class_to_idx.items(), key=lambda item: item[1])]
+    mat = confusion_matrix(np.asarray(labels), np.asarray(preds), len(class_names))
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "confusion_matrix.csv"), "w") as f:
+        f.write("true \\ predicted," + ",".join(class_names) + "\n")
+        for name, row in zip(class_names, mat):
+            f.write(name + "," + ",".join(str(v) for v in row) + "\n")
+    plot_confusion_matrix(mat, class_names, os.path.join(out_dir, "confusion_matrix.png"), title)
+    return mat
+
 def parse_args(defaults):
     """ this gives us the ability to override the training defaults from the command line """
     parser = argparse.ArgumentParser(description="Train ResNet-18 + ArcFace on Celebrity Faces")
@@ -350,6 +406,8 @@ def main():
         labels, preds, _, _ = train_test(train_folds, test_folds, folds, class_to_idx, config_, log_dir,
                                          "split", save_path=os.path.join(log_dir, "split", "model.pth"))
         print(f"Test accuracy: {np.mean(labels == preds):.4f}")
+        save_confusion_matrix(labels, preds, class_to_idx, os.path.join(log_dir, "split"),
+                              title=f"Test folds {sorted(args.test_folds)}")
         return
 
     # LOOCV
@@ -361,7 +419,9 @@ def main():
     print(f"Average accuracy over {args.rounds} folds: {np.mean(all_labels == all_preds):.4f}")
     print(f"fold std: {np.std(accuracies):.4f}")
 
-    # TODO: draw confusion matrix for the report
+    # one matrix over every left-out fold: each image is counted once, predicted by the model that never saw it
+    save_confusion_matrix(all_labels, all_preds, class_to_idx, log_dir,
+                          title=f"LOOCV, {args.rounds} folds")
 
 if __name__ == "__main__":
     main()

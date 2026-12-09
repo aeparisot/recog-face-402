@@ -22,3 +22,6 @@ opencv-python-headless>=4.8,<4.12; sys_platform == "darwin" and platform_machine
 opencv-python-headless>=4.8; sys_platform != "darwin" or platform_machine != "x86_64"
 
 tensorboard
+
+# confusion matrix figure
+matplotlib
