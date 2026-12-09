@@ -6,10 +6,19 @@ torchvision==0.17.2; sys_platform == "darwin" and platform_machine == "x86_64"
 numpy==1.26.4; sys_platform == "darwin" and platform_machine == "x86_64"
 
 # Everyone else (Apple Silicon Macs, Linux, Windows): current PyTorch, which supports Python 3.10-3.14.
+# NVIDIA GPU on Windows: PyPI only has the CPU build there, so install torch/torchvision first from
+# the CUDA index (pick the CUDA version at pytorch.org/get-started), then this file, e.g.
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+# Linux wheels from PyPI already include CUDA.
 torch>=2.9; sys_platform != "darwin" or platform_machine != "x86_64"
 torchvision>=0.24; sys_platform != "darwin" or platform_machine != "x86_64"
 numpy>=2.0; sys_platform != "darwin" or platform_machine != "x86_64"
 
 pillow==11.3.0
+
+# face cropping (OpenCV YuNet). Headless = no GUI libraries (libGL), so it also installs on
+# servers / GPU machines without a desktop. 4.12+ needs NumPy 2, so Intel Macs stay on 4.11.
+opencv-python-headless>=4.8,<4.12; sys_platform == "darwin" and platform_machine == "x86_64"
+opencv-python-headless>=4.8; sys_platform != "darwin" or platform_machine != "x86_64"
 
 tensorboard

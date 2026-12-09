@@ -223,5 +223,5 @@ __marimo__/
 .streamlit/secrets.toml
 .DS_Store
 data/
-drafts/
 runs/
+drafts/

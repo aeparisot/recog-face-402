@@ -1,12 +1,15 @@
 """
-AlexNet + ArcFace for facial recognition on Celebrity Faces
+ResNet-18 + ArcFace for facial recognition on Celebrity Faces
 Usage (run from the project folder so data/ is found):
-    python alexnet.py
+    python resnet18.py
     -> full LOOCV (accuracy only, no models saved)
-    python alexnet.py --test-folds 10
+    python resnet18.py --quick
+    -> quick check: 2 images per celebrity, 1 epoch, 2 folds
+    python resnet18.py --test-folds 10
     -> one split: train on folds 1-9, test on 10, save model.pth (float16)
-    python alexnet.py --test-folds 9 10 --train-folds 1 2 3
+    python resnet18.py --test-folds 9 10 --train-folds 1 2 3
     -> pick both sides of the split
+Training uses the YuNet face crops; set crop_faces=False in config for the full photos.
 """
 import argparse
 import importlib
@@ -30,7 +33,7 @@ from unpack_data import run_extraction
 np.random.seed(42)
 torch.manual_seed(42)
 
-# image processing for AlexNet
+# image processing for ResNet (ImageNet weights)
 img_dim = (224, 224)
 imgnet_mean = [0.485, 0.456, 0.406]
 imgnet_std = [0.229, 0.224, 0.225]
@@ -70,8 +73,8 @@ class config:
     batch_size: int = 32
     epochs: int = 10
     lr: float = 1e-4
-    freeze_features: bool = False  # True = only train the classifier layers and the embedding
-
+    freeze_features: bool = False  # True = only train the new fc embedding layer, BatchNorm and ArcFace head
+    crop_faces: bool = True #train/test on YuNet face crops
     embedding_dim: int = 512  # size of the face embedding
     arcface_scale: float = 30.0  # s: radius of the hypersphere the cosines are scaled to
     arcface_margin: float = 0.5  # m: angular margin in radians (TODO: try ~0.2-0.3 if training does not converge)
@@ -94,23 +97,26 @@ class FaceDataset(Dataset):
         image = Image.open(self.paths[idx]).convert("RGB")
         return self.transform(image), int(self.labels[idx])
 
-class AlexNetEmbedder(nn.Module):
-    """Pretrained AlexNet whose last layer outputs a face embedding instead of 1000 ImageNet scores."""
+class ResNetEmbedder(nn.Module):
+    """Pretrained ResNet whose last layer outputs a face embedding instead of 1000 ImageNet scores."""
 
     def __init__(self, config):
         super().__init__()
-        self.backbone = models.alexnet(weights=models.AlexNet_Weights.IMAGENET1K_V1)
+        self.backbone = models.resnet18(weights=models.ResNet18_Weights.IMAGENET1K_V1)
 
-        if config.freeze_features:
-            for param in self.backbone.features.parameters():
+        if config.freeze_features:  # freeze the pretrained conv layers; fc (replaced below) stays trainable
+            for param in self.backbone.parameters():
                 param.requires_grad = False
 
-        # replace the last layer (4096 -> 1000 classes) with 4096 -> embedding
-        self.backbone.classifier[6] = nn.Linear(self.backbone.classifier[6].in_features, config.embedding_dim)
+        # replace the last layer (512 -> 1000 classes) with 512 -> embedding (new layers are trainable)
+        self.backbone.fc = nn.Linear(self.backbone.fc.in_features, config.embedding_dim)
         self.bn = nn.BatchNorm1d(config.embedding_dim)  # common in ArcFace models, stabilizes the embedding
 
     def forward(self, images):
         return self.bn(self.backbone(images))
+
+def build_embedder(config):
+    return ResNetEmbedder(config)
 
 class ArcFaceHead(nn.Module):
     """from the paper, loss is a softmax over s*cos(theta+m) for true and s*cos(theta) for all other classes"""
@@ -205,7 +211,7 @@ def load_model(path, device=None):
     config_.device = device or pick_device()  # the saving machine's device may not exist here
     class_to_idx = checkpoint["class_to_idx"]
 
-    model = AlexNetEmbedder(config_)
+    model = build_embedder(config_)
     head = ArcFaceHead(config_, len(class_to_idx))
     model.load_state_dict(full_precision(checkpoint["model_state"]))
     head.load_state_dict(full_precision(checkpoint["head_state"]))
@@ -236,7 +242,7 @@ def train_test(train_folds, test_folds, folds, class_to_idx, config, log_dir, ru
     # in LOOCV this gives us clean estimates of how the model performs on all data when it is unseen;
     # for a single model, hold out some folds as the test set: --test-folds 10 trains on folds 1-9 and tests on 10
 
-    model= AlexNetEmbedder(config).to(config.device)
+    model= build_embedder(config).to(config.device)
     head = ArcFaceHead(config, len(class_to_idx)).to(config.device)
     loss_fn = nn.CrossEntropyLoss() # arcface uses standard ce
     trainable= [p for p in list(model.parameters()) + list(head.parameters()) if p.requires_grad]
@@ -290,7 +296,7 @@ def confusion_matrix(labels, preds, num_classes):
 
 def parse_args(defaults):
     """ this gives us the ability to override the training defaults from the command line """
-    parser = argparse.ArgumentParser(description="Train AlexNet + ArcFace on Celebrity Faces")
+    parser = argparse.ArgumentParser(description="Train ResNet-18 + ArcFace on Celebrity Faces")
     parser.add_argument("--quick", action="store_true", 
                         help="run a quick test, same as --per-celebrity 2 --epochs 1 --rounds 2",)
     parser.add_argument("--per-celebrity", type=int, default=10,
@@ -324,7 +330,7 @@ def main():
     config_ = config(epochs=args.epochs)
     np.random.seed(config_.seed)
 
-    folds = run_extraction()
+    folds = run_extraction(cropped=config_.crop_faces)
     if args.per_celebrity < 10:
         folds = subset_folds(folds, args.per_celebrity)
 
