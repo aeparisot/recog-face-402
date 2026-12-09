@@ -10,7 +10,8 @@ Usage (run from the project folder so data/ is found):
     python resnet18.py --test-folds 9 10 --train-folds 1 2 3
     -> pick both sides of the split
 Training uses the YuNet face crops; set crop_faces=False in config for the full photos.
-Both modes save confusion_matrix.png (report figure) and confusion_matrix.csv (raw counts) to the run folder.
+Both modes save confusion_matrix.png (report figure), confusion_matrix.csv (raw counts) and
+confusion_summary.txt (per-celebrity accuracy, most confused pairs) to the run folder.
 """
 import argparse
 import importlib
@@ -348,7 +349,43 @@ def save_confusion_matrix(labels, preds, class_to_idx, out_dir, title="Confusion
         for name, row in zip(class_names, mat):
             f.write(name + "," + ",".join(str(v) for v in row) + "\n")
     plot_confusion_matrix(mat, class_names, os.path.join(out_dir, "confusion_matrix.png"), title)
+    summarize_confusion(mat, class_names, os.path.join(out_dir, "confusion_summary.txt"))
     return mat
+
+def most_confused(mat, class_names, top_k=10):
+    """ the top_k celebrity pairs the model mixes up most, counting mistakes in both directions
+    returns a list of (total, a, b, a_as_b, b_as_a) """
+    mat = np.asarray(mat)
+    pairs = []
+    for i in range(len(class_names)):
+        for j in range(i + 1, len(class_names)):
+            total = mat[i, j] + mat[j, i]
+            if total:
+                pairs.append((int(total), class_names[i], class_names[j], int(mat[i, j]), int(mat[j, i])))
+    pairs.sort(key=lambda pair: (-pair[0], pair[1], pair[2]))
+    return pairs[:top_k]
+
+def summarize_confusion(mat, class_names, path, top_k=10):
+    """ write per-celebrity accuracy (worst first) and the most confused pairs to a text file """
+    mat = np.asarray(mat)
+    rows = mat.sum(axis=1)
+    per_class = np.divide(mat.diagonal(), rows, out=np.zeros(len(class_names)), where=rows > 0)
+    total = mat.sum()
+
+    lines = [f"overall accuracy: {np.trace(mat) / total if total else 0.0:.2%} ({np.trace(mat)}/{total})", "",
+             "per-celebrity accuracy (worst first):"]
+    for k in np.argsort(per_class, kind="stable"):
+        lines.append(f"  {class_names[k]:<20} {per_class[k]:7.1%}  ({mat[k, k]}/{rows[k]})")
+
+    lines += ["", f"most confused pairs (top {top_k}):"]
+    for count, a, b, a_as_b, b_as_a in most_confused(mat, class_names, top_k):
+        lines.append(f"  {a} <-> {b}: {count}  ({a} as {b}: {a_as_b}, {b} as {a}: {b_as_a})")
+
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    return path
 
 def parse_args(defaults):
     """ this gives us the ability to override the training defaults from the command line """
