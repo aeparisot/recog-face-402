@@ -79,7 +79,7 @@ def detect_largest_face(detector, img):
     or None when no face is found. Largest = most likely the celebrity, not someone in the background """
     height, width = img.shape[:2]
     detector.setInputSize((width, height))
-    _, face = detector.detect(image) 
+    _, faces = detector.detect(img)
     if faces is None or len(faces) == 0:
         return None
     return faces[np.argmax(faces[:, 2] * faces[:, 3])]
@@ -95,7 +95,7 @@ def crop_matrix(face, out_size = crop_size, margin=crop_margin):
     scale = out_size / side
 
     cos, sin = np.cos(-angle) * scale, np.sin(-angle) * scale
-    linea = np.array([[cos, -sin], [sin, cos]])
+    linar = np.array([[cos, -sin], [sin, cos]])
     shift = out_size / 2 - linar @ center
     return np.hstack([linar, shift[:, None]]).astype(np.float32)
 
@@ -107,19 +107,19 @@ def crop_face(detector, path, out_size=crop_size, margin=crop_margin):
     "face", "face (upscaled)", or "no face" 
     """
     img = cv2.imread(path)
-    face, status = detect_largest_face(dector, img), "face"
+    face, status = detect_largest_face(detector, img), "face"
 
     # this might not be necessary tbd if it helps...
     if face is None:
         # increase size of image in case face is too
         # small to detect
-        face = detect_largest_face(detect, cv2.resize(img, None, 
+        face = detect_largest_face(detector, cv2.resize(img, None, 
                                                       fx=2, fy=2))
         if face is not None: # if theres now a face -> upscaled copy
             face = face.copy()
             face[:14] /= 2 # back to og image
 
-            status = "face (upscaled"
+            status = "face (upscaled)"
             
     # edge case that wont happen in our dataset
     if face is None: # if face is still none
@@ -158,7 +158,7 @@ def crop_dataset(celebrities, overwrite=False):
     returns {status: count} for the images cropped in this call """
     import cv2
 
-    detector = cv2.FaceDetectorYN.create(yunet_model_path, "", (320, 320), score_threshold=0.6)
+    detector = cv2.FaceDetectorYN.create(yunet_model, "", (320, 320), score_threshold=0.6)
     todo = ([(c, f) for c in celebrities for f in list_images(c)] if overwrite
             else missing_crops(celebrities))
     counts, report = {}, []
