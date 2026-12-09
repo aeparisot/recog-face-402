@@ -4,20 +4,7 @@ Face recognition on Celebrity Faces: a pretrained **ResNet-18** backbone produce
 
 ## TODO
 
-All in `resnet18.py`:
-
-- [ ] Fix `drop_last=False` crashing BatchNorm when the last training batch has 1 image (e.g. `--per-celebrity 9`)
-- [ ] Try an ArcFace margin of ~0.2–0.3 if training does not converge
-- [ ] Try SGD or a learning-rate scheduler instead of plain Adam
-- [ ] Optionally evaluate as verification: compare test embeddings with each celebrity's mean training embedding, or score same/different pairs with a cosine threshold
-- [ ] Draw the confusion matrix for the report
-- [x] Switch the backbone from AlexNet to ResNet-18 (`ResNetEmbedder`, built through `build_embedder`)
-- [x] Make `freeze_features=True` work with ResNet (freezes every pretrained layer; `fc`, BatchNorm and the ArcFace head still train)
-- [x] Update the embedder tests and module docstring for ResNet
-- [x] Rename `alexnet.py` → `resnet18.py` and `tests/test_alexnet.py` → `tests/test_resnet18.py`
-- [x] Train on YuNet face crops (`config.crop_faces`)
-- [x] Train a single model on all folds and evaluate on a held-out test set (`--test-folds`)
-- [x] Save model weights (`.pth`, see [Saving and loading models](#saving-and-loading-models))
+- [ ] Draw the confusion matrix for the report (in `resnet18.py`)
 
 ## Model
 
