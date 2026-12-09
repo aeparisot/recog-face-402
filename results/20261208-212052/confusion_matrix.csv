@@ -1,0 +1,18 @@
+true \ predicted,Angelina Jolie,Brad Pitt,Denzel Washington,Hugh Jackman,Jennifer Lawrence,Johnny Depp,Kate Winslet,Leonardo DiCaprio,Megan Fox,Natalie Portman,Nicole Kidman,Robert Downey Jr,Sandra Bullock,Scarlett Johansson,Tom Cruise,Tom Hanks,Will Smith
+Angelina Jolie,97,0,0,1,0,1,0,0,0,0,0,0,0,0,0,0,1
+Brad Pitt,0,92,0,0,0,3,0,2,0,0,0,0,1,0,2,0,0
+Denzel Washington,0,0,95,1,0,0,0,1,0,0,0,0,0,0,1,0,2
+Hugh Jackman,0,2,0,94,1,1,0,1,0,0,0,0,0,0,1,0,0
+Jennifer Lawrence,0,0,0,0,99,0,0,0,0,0,1,0,0,0,0,0,0
+Johnny Depp,0,1,0,2,0,95,1,0,0,0,0,0,0,0,1,0,0
+Kate Winslet,0,0,0,0,0,0,93,0,0,0,1,0,1,4,0,0,1
+Leonardo DiCaprio,0,1,0,0,0,1,0,97,0,0,0,0,0,1,0,0,0
+Megan Fox,0,0,0,0,0,0,0,1,99,0,0,0,0,0,0,0,0
+Natalie Portman,1,0,0,0,1,0,0,0,0,94,0,0,1,3,0,0,0
+Nicole Kidman,1,0,0,0,0,0,1,0,0,0,98,0,0,0,0,0,0
+Robert Downey Jr,0,2,1,1,0,0,0,1,0,1,0,93,1,0,0,0,0
+Sandra Bullock,0,0,0,0,0,0,1,0,1,0,0,0,96,1,1,0,0
+Scarlett Johansson,0,0,0,0,1,0,3,0,1,0,2,0,0,93,0,0,0
+Tom Cruise,0,0,0,2,0,1,0,0,0,0,0,0,1,0,96,0,0
+Tom Hanks,0,0,0,0,0,1,0,1,0,0,0,1,1,0,0,96,0
+Will Smith,0,0,1,0,0,2,0,0,0,1,0,0,0,0,0,0,96
