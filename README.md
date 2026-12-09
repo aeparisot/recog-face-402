@@ -28,6 +28,14 @@ python3.12 -m venv .venv
 
 Apple Silicon Macs, Linux, and Windows can use Python 3.10–3.14.
 
+## Data
+
+Download `Celebrity Faces Dataset.zip` from D2L (Assessments → Final Project) and put it in the project folder, next to `resnet18.py`. If your browser saved it as `Celebrity_Faces_Dataset.zip`, rename it. The first run extracts it to `data/Celebrity Faces Dataset` and crops every image with YuNet into `data/Celebrity Faces Cropped` (about a minute); later runs reuse the crops. `data/Celebrity Faces Cropped/crop_report.csv` lists whether a face was found in each image.
+
+If you already extracted the zip yourself, make sure the 17 celebrity folders are in `data/Celebrity Faces Dataset/`.
+
+The first run also downloads the ImageNet ResNet-18 weights (about 45 MB) to `~/.cache/torch/hub/checkpoints`, so it needs an internet connection.
+
 ## Training
 
 Run from the project folder so `data/` is found:
@@ -60,6 +68,16 @@ Every run saves a confusion matrix for the report:
 - `--test-folds`: `runs/<timestamp>/split/confusion_matrix.png`, for the held-out folds
 
 Rows are the true celebrity, columns the prediction. Each cell shows its count, the shading is the row-normalized rate, and the title shows the overall accuracy. The raw counts are saved next to it as `confusion_matrix.csv`. The PNG is drawn with matplotlib.
+
+`confusion_summary.txt` is saved in the same folder. It lists each celebrity's accuracy (worst first) and the 10 pairs that are confused most often, counting mistakes in both directions. To get it for a matrix that was already saved, without training again:
+
+```bash
+python resnet18.py --summary results/20261208-212052/confusion_matrix.csv
+```
+
+## Results
+
+`results/20261208-212052` is the full LOOCV run (10 folds, 10 epochs each): **95.5%** accuracy (1623/1700). The most confused pair is Kate Winslet and Scarlett Johansson (7 mistakes between them); see `confusion_summary.txt` there.
 
 ## Saving and loading models
 

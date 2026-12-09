@@ -9,8 +9,11 @@ Usage (run from the project folder so data/ is found):
     -> one split: train on folds 1-9, test on 10, save model.pth (float16)
     python resnet18.py --test-folds 9 10 --train-folds 1 2 3
     -> pick both sides of the split
+    python resnet18.py --summary results/<run>/confusion_matrix.csv
+    -> no training: per-celebrity accuracy and most confused pairs from a saved matrix
 Training uses the YuNet face crops; set crop_faces=False in config for the full photos.
-Both modes save confusion_matrix.png (report figure) and confusion_matrix.csv (raw counts) to the run folder.
+Both modes save confusion_matrix.png (report figure), confusion_matrix.csv (raw counts) and
+confusion_summary.txt (per-celebrity accuracy, most confused pairs) to the run folder.
 """
 import argparse
 import importlib
@@ -236,9 +239,9 @@ def train_test(train_folds, test_folds, folds, class_to_idx, config, log_dir, ru
     train_rows = np.concatenate([folds[i] for i in train_folds])
     test_rows = np.concatenate([folds[i] for i in test_folds])
 
+    lone_last_batch = len(train_rows) % config.batch_size == 1
     train_loader = DataLoader(FaceDataset(train_rows, class_to_idx, train_transform),
-                              batch_size=config.batch_size, shuffle=True, drop_last=False)
-    # TODO: drop_last=False crashes BatchNorm when the last batch has 1 image (e.g. --per-celebrity 9)
+                              batch_size=config.batch_size, shuffle=True, drop_last=lone_last_batch)
     test_loader = DataLoader(FaceDataset(test_rows, class_to_idx, test_transform),
                              batch_size=config.batch_size, shuffle=False)
 
@@ -348,7 +351,53 @@ def save_confusion_matrix(labels, preds, class_to_idx, out_dir, title="Confusion
         for name, row in zip(class_names, mat):
             f.write(name + "," + ",".join(str(v) for v in row) + "\n")
     plot_confusion_matrix(mat, class_names, os.path.join(out_dir, "confusion_matrix.png"), title)
+    summarize_confusion(mat, class_names, os.path.join(out_dir, "confusion_summary.txt"))
     return mat
+
+def most_confused(mat, class_names, top_k=10):
+    """ the top_k celebrity pairs the model mixes up most, counting mistakes in both directions
+    returns a list of (total, a, b, a_as_b, b_as_a) """
+    mat = np.asarray(mat)
+    pairs = []
+    for i in range(len(class_names)):
+        for j in range(i + 1, len(class_names)):
+            total = mat[i, j] + mat[j, i]
+            if total:
+                pairs.append((int(total), class_names[i], class_names[j], int(mat[i, j]), int(mat[j, i])))
+    pairs.sort(key=lambda pair: (-pair[0], pair[1], pair[2]))
+    return pairs[:top_k]
+
+def summarize_confusion(mat, class_names, path, top_k=10):
+    """ write per-celebrity accuracy (worst first) and the most confused pairs to a text file """
+    mat = np.asarray(mat)
+    rows = mat.sum(axis=1)
+    per_class = np.divide(mat.diagonal(), rows, out=np.zeros(len(class_names)), where=rows > 0)
+    total = mat.sum()
+
+    lines = [f"overall accuracy: {np.trace(mat) / total if total else 0.0:.2%} ({np.trace(mat)}/{total})", "",
+             "per-celebrity accuracy (worst first):"]
+    for k in np.argsort(per_class, kind="stable"):
+        lines.append(f"  {class_names[k]:<20} {per_class[k]:7.1%}  ({mat[k, k]}/{rows[k]})")
+
+    lines += ["", f"most confused pairs (top {top_k}):"]
+    for count, a, b, a_as_b, b_as_a in most_confused(mat, class_names, top_k):
+        lines.append(f"  {a} <-> {b}: {count}  ({a} as {b}: {a_as_b}, {b} as {a}: {b_as_a})")
+
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    return path
+
+def read_confusion_csv(path):
+    """ load a confusion_matrix.csv written by save_confusion_matrix; returns (mat, class_names) """
+    with open(path) as f:
+        rows = [line.rstrip("\n").split(",") for line in f if line.strip()]
+    class_names = rows[0][1:]
+    mat = np.array([[int(v) for v in row[1:]] for row in rows[1:]], dtype=int)
+    if mat.shape != (len(class_names), len(class_names)):
+        raise ValueError(f"{path}: matrix is {mat.shape} but there are {len(class_names)} class names")
+    return mat, class_names
 
 def parse_args(defaults):
     """ this gives us the ability to override the training defaults from the command line """
@@ -366,6 +415,8 @@ def parse_args(defaults):
                              "the model is always saved")
     parser.add_argument("--train-folds", type=int, nargs="+",
                         help="with --test-folds: train on these folds (default: every fold not tested on)")
+    parser.add_argument("--summary", metavar="CSV",
+                        help="no training: write confusion_summary.txt next to a saved confusion_matrix.csv")
 
     args = parser.parse_args()
     if args.quick:
@@ -383,6 +434,10 @@ def parse_args(defaults):
 
 def main():
     args = parse_args(config())
+    if args.summary:
+        mat, class_names = read_confusion_csv(args.summary)
+        summarize_confusion(mat, class_names, os.path.join(os.path.dirname(args.summary), "confusion_summary.txt"))
+        return
     config_ = config(epochs=args.epochs)
     np.random.seed(config_.seed)
 

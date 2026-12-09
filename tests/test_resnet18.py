@@ -262,10 +262,36 @@ class ConfusionMatrixTests(unittest.TestCase):
                 self.assertEqual(img.format, "PNG")
                 self.assertGreater(img.size[0], 500)
             lines = open(os.path.join(tmp, "confusion_matrix.csv")).read().splitlines()
+            self.assertTrue(os.path.exists(os.path.join(tmp, "confusion_summary.txt")))
         # classes come out in class index order, not dict order
         self.assertEqual(lines[0].split(",")[1:], ["Angelina Jolie", "Brad Pitt", "Robert Downey Jr"])
         self.assertEqual(lines[3], "Robert Downey Jr,1,0,1")
         self.assertEqual(mat.sum(), 5)
+
+    def test_most_confused_counts_both_directions(self):
+        mat = np.array([[8, 2, 0], [1, 9, 0], [0, 3, 7]])
+        pairs = resnet18.most_confused(mat, ["A", "B", "C"])
+        self.assertEqual(pairs[0], (3, "A", "B", 2, 1))
+        self.assertEqual(pairs[1], (3, "B", "C", 0, 3))
+        self.assertEqual(len(pairs), 2)
+
+    def test_summary_written(self):
+        mat = np.array([[8, 2, 0], [1, 9, 0], [0, 3, 7]])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = resnet18.summarize_confusion(mat, ["A", "B", "C"], os.path.join(tmp, "summary.txt"))
+            text = open(path).read()
+        self.assertIn("overall accuracy: 80.00% (24/30)", text)
+        self.assertLess(text.index("C "), text.index("A "))
+        self.assertIn("A <-> B: 3", text)
+
+    def test_csv_round_trip(self):
+        class_to_idx = {"Brad Pitt": 1, "Angelina Jolie": 0, "Robert Downey Jr": 2}
+        labels, preds = np.array([0, 0, 1, 2, 2]), np.array([0, 1, 1, 2, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            mat = resnet18.save_confusion_matrix(labels, preds, class_to_idx, tmp, title="test")
+            loaded, names = resnet18.read_confusion_csv(os.path.join(tmp, "confusion_matrix.csv"))
+        np.testing.assert_array_equal(loaded, mat)
+        self.assertEqual(names, ["Angelina Jolie", "Brad Pitt", "Robert Downey Jr"])
 
     def test_shape_mismatch_rejected(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
