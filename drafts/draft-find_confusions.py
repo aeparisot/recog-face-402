@@ -1,25 +1,22 @@
 """
-Rerun the ResNet-18 LOOCV and keep the prediction for every image, then pull out the images
-of the celebrity pairs that are mixed up most often (default: the top 3 pairs).
+Test a saved ResNet-18 + ArcFace model (no training) and pull out the images of the celebrity
+pairs it mixes up most often (default: the top 3 pairs).
 
 A pair counts mistakes in both directions: A predicted as B plus B predicted as A.
 
-The finished LOOCV run (results/20261208-212052) only saved the confusion-matrix counts, not which
-images were wrong, so the folds have to be trained again. Same folds, settings and seeds as
-`python resnet18.py`; on a different machine or device the predictions can still differ slightly.
+The model only gives honest mistakes on images it never trained on, so --test-folds must be folds
+that were held out when the model was trained (a model saved by `resnet18.py --test-folds 10`
+was trained on folds 1-9: test it on fold 10). The checkpoint does not record its training folds.
 
 Usage (run from the project folder so data/ is found):
-    python drafts/draft-find_confusions.py                   # full LOOCV, 10 folds x 10 epochs
-    python drafts/draft-find_confusions.py --quick           # check the script: 2 images/celebrity, 1 epoch, 2 folds
-    python drafts/draft-find_confusions.py --top 5           # the 5 most-confused pairs instead of 3
-    python drafts/draft-find_confusions.py --pair "Natalie Portman" "Scarlett Johansson"   # one chosen pair
-    python drafts/draft-find_confusions.py --predictions runs/<timestamp>/predictions.csv
-        -> no training: redo the extraction from a finished run's predictions
+    python drafts/draft-find_confusions.py --model runs/<timestamp>/split/model.pth --test-folds 10
+    python drafts/draft-find_confusions.py --model ... --test-folds 10 --top 5
+    python drafts/draft-find_confusions.py --model ... --test-folds 10 --pair "Kate Winslet" "Scarlett Johansson"
 
-Writes to runs/<timestamp>/ (or next to --predictions):
+Writes to runs/<timestamp>-confusions/:
     predictions.csv          every test image: fold, path, true celebrity, predicted celebrity, correct
-    confusion_matrix.png/csv pooled over the folds, same as resnet18.py
-    top_mixups.txt           every confused pair, most errors first, with the count in each direction
+    confusion_matrix.png/csv for the tested folds, same format as resnet18.py
+    top_mixups.txt           every confused pair, most mistakes first, with the count in each direction
     mixups/<n>_<A>__<B>/     copies of that pair's mixed-up images, named true__pred__fold__file.jpg
     mixups/<n>_<A>__<B>.png  contact sheet of those images with their labels
 """
@@ -35,29 +32,94 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # project folder
 import matplotlib.pyplot as plt  # resnet18 already selects the Agg backend
+import torch
 from PIL import Image
+from torch.utils.data import DataLoader
 
 import resnet18 as rn
 from unpack_data import run_extraction
 
 
 def parse_args():
+    num_folds = rn.config().num_folds
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    parser.add_argument("--model", required=True, help="model.pth saved by resnet18.py --test-folds")
+    parser.add_argument("--test-folds", type=int, nargs="+", required=True,
+                        help=f"folds to test on (1-{num_folds}); must be folds the model did not train on")
     parser.add_argument("--top", type=int, default=3, help="how many of the most-confused pairs to extract (default 3)")
     parser.add_argument("--pair", nargs=2, metavar=("A", "B"),
                         help="extract this one pair instead of the top pairs (both directions)")
-    parser.add_argument("--predictions", help="predictions.csv from an earlier run: skip training")
-    parser.add_argument("--quick", action="store_true", help="2 images per celebrity, 1 epoch, 2 folds")
-    parser.add_argument("--epochs", type=int, default=rn.config().epochs)
-    parser.add_argument("--rounds", type=int, default=rn.config().num_folds, help="folds to leave out")
     args = parser.parse_args()
-    if args.quick:
-        args.epochs, args.rounds = 1, 2
+    for k in args.test_folds:
+        if not 1 <= k <= num_folds:
+            parser.error(f"fold numbers must be 1-{num_folds}, got {k}")
     return args
 
 
+def load_checkpoint(path):
+    """ like rn.load_model, but also accepts checkpoints from the older backbone-comparison script,
+    whose config has an extra 'backbone' entry (only ResNet-18 weights fit this model) """
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    saved = dict(checkpoint["config"])
+    backbone = saved.pop("backbone", "resnet18")
+    if backbone != "resnet18":
+        sys.exit(f"{path} holds {backbone} weights; this script only loads ResNet-18 models")
+    known = rn.config.__dataclass_fields__
+    config = rn.config(**{k: v for k, v in saved.items() if k in known})
+    config.device = rn.pick_device()
+    class_to_idx = checkpoint["class_to_idx"]
+
+    model = rn.build_embedder(config)
+    head = rn.ArcFaceHead(config, len(class_to_idx))
+    model.load_state_dict(rn.full_precision(checkpoint["model_state"]))
+    head.load_state_dict(rn.full_precision(checkpoint["head_state"]))
+    model.to(config.device).eval()
+    head.to(config.device).eval()
+    return model, head, config, class_to_idx
+
+
+def test_model(args):
+    """ predict every image in the test folds; returns (records, out_dir) where
+    records are (fold, path, true, predicted) """
+    model, head, config, class_to_idx = load_checkpoint(args.model)
+    folds = run_extraction(cropped=config.crop_faces)  # same fixed folds the model was trained with
+    idx_to_class = {i: name for name, i in class_to_idx.items()}
+    test = sorted(set(args.test_folds))
+    rows = np.concatenate([folds[k - 1] for k in test])
+    fold_of = np.repeat(test, folds.shape[1])
+    print(f"testing {args.model} on folds {test} ({len(rows)} images, device {config.device})")
+
+    loader = DataLoader(rn.FaceDataset(rows, class_to_idx, rn.test_transform),
+                        batch_size=config.batch_size, shuffle=False)  # no shuffle: predictions follow rows
+    labels, preds = rn.predict(model, head, loader, config.device)
+    records = [(int(f), str(p), idx_to_class[int(t)], idx_to_class[int(q)])
+               for f, p, t, q in zip(fold_of, rows[:, 0], labels, preds)]
+
+    out_dir = os.path.join("runs", time.strftime("%Y%m%d-%H%M%S") + "-confusions")
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "predictions.csv"), "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["fold", "path", "true", "predicted", "correct"])
+        for fold, path, true, pred in records:
+            writer.writerow([fold, path, true, pred, int(true == pred)])
+    rn.save_confusion_matrix(labels, preds, class_to_idx, out_dir, title=f"Test folds {test}")
+    return records, out_dir
+
+
+def ranked_pairs(records):
+    """ every confused pair as (count, (A, B), {direction: count}), most mistakes first;
+    ties are broken alphabetically so the order is always the same """
+    directions = Counter((true, pred) for _, _, true, pred in records if true != pred)
+    totals = Counter()
+    for (true, pred), n in directions.items():
+        totals[tuple(sorted((true, pred)))] += n
+    ranked = sorted(totals.items(), key=lambda item: (-item[1], item[0]))
+    return [(n, (a, b), {f"{a} -> {b}": directions[(a, b)], f"{b} -> {a}": directions[(b, a)]})
+            for (a, b), n in ranked]
+
+
 def contact_sheet(rows, path):
-    """grid of the mixed-up images, each titled 'true -> predicted (fold k)'"""
+    """ grid of the mixed-up images, each titled with the true and predicted celebrity and the fold """
     cols = min(4, len(rows))
     nrows = (len(rows) + cols - 1) // cols
     fig, axes = plt.subplots(nrows, cols, figsize=(3 * cols, 3.4 * nrows), squeeze=False)
@@ -69,57 +131,6 @@ def contact_sheet(rows, path):
     fig.tight_layout()
     fig.savefig(path, dpi=150, bbox_inches="tight")  # keep the 3-line titles inside the image
     plt.close(fig)
-
-
-def train_and_predict(args):
-    """ run the LOOCV folds; returns (records, log_dir) where records are (fold, path, true, predicted) """
-    config = rn.config(epochs=args.epochs)
-    np.random.seed(config.seed)
-
-    folds = run_extraction(cropped=config.crop_faces)
-    if args.quick:
-        folds = rn.subset_folds(folds, 2)
-    celebrities = np.unique(folds[:, :, 1])
-    class_to_idx = {name: i for i, name in enumerate(celebrities)}
-    log_dir = os.path.join("runs", time.strftime("%Y%m%d-%H%M%S"))
-    print("config:", config)
-
-    records, all_labels, all_preds = [], [], []
-    for k in range(args.rounds):
-        start = time.time()
-        labels, preds = rn.run_fold(k, folds, class_to_idx, config, log_dir)  # same seed (seed + k) as resnet18.py
-        paths = folds[k][:, 0]  # the test loader does not shuffle, so predictions follow the fold order
-        records += [(k + 1, str(p), str(celebrities[t]), str(celebrities[q])) for p, t, q in zip(paths, labels, preds)]
-        all_labels.append(labels)
-        all_preds.append(preds)
-        print(f"fold {k + 1} took {time.time() - start:.0f} s")
-
-    os.makedirs(log_dir, exist_ok=True)
-    with open(os.path.join(log_dir, "predictions.csv"), "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["fold", "path", "true", "predicted", "correct"])
-        for fold, path, true, pred in records:
-            writer.writerow([fold, path, true, pred, int(true == pred)])
-    rn.save_confusion_matrix(np.concatenate(all_labels), np.concatenate(all_preds), class_to_idx, log_dir,
-                             title=f"LOOCV, {args.rounds} folds")
-    return records, log_dir
-
-
-def load_predictions(path):
-    with open(path, newline="") as f:
-        return [(int(r["fold"]), r["path"], r["true"], r["predicted"]) for r in csv.DictReader(f)]
-
-
-def ranked_pairs(records):
-    """ every confused pair as (count, (A, B), {direction: count}), most errors first;
-    ties are broken alphabetically so the order is always the same """
-    directions = Counter((true, pred) for _, _, true, pred in records if true != pred)
-    totals = Counter()
-    for (true, pred), n in directions.items():
-        totals[tuple(sorted((true, pred)))] += n
-    ranked = sorted(totals.items(), key=lambda item: (-item[1], item[0]))
-    return [(n, (a, b), {f"{a} -> {b}": directions[(a, b)], f"{b} -> {a}": directions[(b, a)]})
-            for (a, b), n in ranked]
 
 
 def extract_pair(records, a, b, out_dir, rank):
@@ -140,17 +151,15 @@ def extract_pair(records, a, b, out_dir, rank):
 
 def main():
     args = parse_args()
-    if args.predictions:
-        records, log_dir = load_predictions(args.predictions), os.path.dirname(args.predictions)
-    else:
-        records, log_dir = train_and_predict(args)
+    records, out_dir = test_model(args)
 
     pairs = ranked_pairs(records)
-    with open(os.path.join(log_dir, "top_mixups.txt"), "w") as f:
+    with open(os.path.join(out_dir, "top_mixups.txt"), "w") as f:
         for n, (a, b), split in pairs:
             f.write(f"{n}\t{a} <-> {b}\t" + ", ".join(f"{d}: {c}" for d, c in split.items()) + "\n")
-    print(f"accuracy {np.mean([t == p for _, _, t, p in records]):.4f}, "
-          f"{sum(n for n, _, _ in pairs)} mistakes in {len(pairs)} confused pairs")
+    correct = sum(t == p for _, _, t, p in records)
+    print(f"accuracy {correct / len(records):.4f} ({correct}/{len(records)}), "
+          f"{len(records) - correct} mistakes in {len(pairs)} confused pairs")
 
     if args.pair:
         names = {r[2] for r in records}
@@ -160,15 +169,15 @@ def main():
         chosen = [p for p in pairs if set(p[1]) == set(args.pair)] or [(0, tuple(args.pair), {})]
     else:
         chosen = pairs[:args.top]
-        if len(pairs) > args.top and pairs[args.top][0] == chosen[-1][0]:
-            print(f"note: other pairs also have {chosen[-1][0]} mistakes; see top_mixups.txt")
+        if len(pairs) > args.top and chosen and pairs[args.top][0] == chosen[-1][0]:
+            print(f"note: other pairs tie with #{args.top} ({chosen[-1][0]} each); see top_mixups.txt")
 
-    out_dir = os.path.join(log_dir, "mixups")
+    mixup_dir = os.path.join(out_dir, "mixups")
     for rank, (n, (a, b), split) in enumerate(chosen, start=1):
         detail = " (" + ", ".join(f"{d}: {c}" for d, c in split.items()) + ")" if split else ""
-        print(f"{rank}. {a} <-> {b}: {n} mistakes{detail}")
-        extract_pair(records, a, b, out_dir, rank)
-    print(f"images and contact sheets in {out_dir}, full ranking in {os.path.join(log_dir, 'top_mixups.txt')}")
+        print(f"{rank}. {a} <-> {b}: {n} mistake{'' if n == 1 else 's'}{detail}")
+        extract_pair(records, a, b, mixup_dir, rank)
+    print(f"images and contact sheets in {mixup_dir}, full ranking in {os.path.join(out_dir, 'top_mixups.txt')}")
 
 
 if __name__ == "__main__":
