@@ -1,19 +1,25 @@
 """
-Test a saved ResNet-18 + ArcFace model (no training) and pull out the images of the celebrity
-pairs it mixes up most often (default: the top 3 pairs).
+Train a ResNet-18 + ArcFace model on folds 1-9, test it on fold 10, and pull out the images of the
+celebrity pairs it mixes up most often (default: the top 3 pairs).
 
 A pair counts mistakes in both directions: A predicted as B plus B predicted as A.
 
-The model only gives honest mistakes on images it never trained on, so --test-folds must be folds
-that were held out when the model was trained (a model saved by `resnet18.py --test-folds 10`
-was trained on folds 1-9: test it on fold 10). The checkpoint does not record its training folds.
+Training uses the same settings and seed as `python resnet18.py --test-folds 10`, and the trained
+model is saved so it can be tested again later with --model (no training). A model only gives
+honest mistakes on images it never trained on, so with --model, --test-folds must be folds that were
+held out when it was trained; the checkpoint does not record its training folds.
 
 Usage (run from the project folder so data/ is found):
-    python drafts/draft-find_confusions.py --model runs/<timestamp>/split/model.pth --test-folds 10
-    python drafts/draft-find_confusions.py --model ... --test-folds 10 --top 5
-    python drafts/draft-find_confusions.py --model ... --test-folds 10 --pair "Kate Winslet" "Scarlett Johansson"
+    python drafts/draft-find_confusions.py                   # train on folds 1-9, test on 10
+    python drafts/draft-find_confusions.py --quick           # check the script: 2 images/celebrity, 1 epoch
+    python drafts/draft-find_confusions.py --test-folds 9 10 --train-folds 1 2 3   # pick the split
+    python drafts/draft-find_confusions.py --top 5           # the 5 most-confused pairs instead of 3
+    python drafts/draft-find_confusions.py --pair "Kate Winslet" "Scarlett Johansson"   # one chosen pair
+    python drafts/draft-find_confusions.py --model runs/<timestamp>-confusions/split/model.pth
+        -> no training: test a saved model on --test-folds (default 10)
 
 Writes to runs/<timestamp>-confusions/:
+    split/model.pth          the trained model (float16), plus TensorBoard logs (not with --model)
     predictions.csv          every test image: fold, path, true celebrity, predicted celebrity, correct
     confusion_matrix.png/csv for the tested folds, same format as resnet18.py
     top_mixups.txt           every confused pair, most mistakes first, with the count in each direction
@@ -41,18 +47,30 @@ from unpack_data import run_extraction
 
 
 def parse_args():
-    num_folds = rn.config().num_folds
+    defaults = rn.config()
+    num_folds = defaults.num_folds
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    parser.add_argument("--model", required=True, help="model.pth saved by resnet18.py --test-folds")
-    parser.add_argument("--test-folds", type=int, nargs="+", required=True,
-                        help=f"folds to test on (1-{num_folds}); must be folds the model did not train on")
+    parser.add_argument("--test-folds", type=int, nargs="+", default=[num_folds],
+                        help=f"folds to test on (1-{num_folds}, default {num_folds})")
+    parser.add_argument("--train-folds", type=int, nargs="+",
+                        help="folds to train on (default: every fold not tested on)")
+    parser.add_argument("--epochs", type=int, default=defaults.epochs,
+                        help=f"training epochs (default {defaults.epochs})")
+    parser.add_argument("--quick", action="store_true", help="2 images per celebrity, 1 epoch")
+    parser.add_argument("--model", help="skip training and test this saved model.pth instead")
     parser.add_argument("--top", type=int, default=3, help="how many of the most-confused pairs to extract (default 3)")
     parser.add_argument("--pair", nargs=2, metavar=("A", "B"),
                         help="extract this one pair instead of the top pairs (both directions)")
     args = parser.parse_args()
-    for k in args.test_folds:
+    if args.quick:
+        args.epochs = 1
+    for k in args.test_folds + (args.train_folds or []):
         if not 1 <= k <= num_folds:
             parser.error(f"fold numbers must be 1-{num_folds}, got {k}")
+    if set(args.test_folds) & set(args.train_folds or []):
+        parser.error("--train-folds and --test-folds overlap")
+    if args.model and (args.train_folds or args.quick):
+        parser.error("--model only tests; --train-folds and --quick need training")
     return args
 
 
@@ -78,31 +96,63 @@ def load_checkpoint(path):
     return model, head, config, class_to_idx
 
 
-def test_model(args):
-    """ predict every image in the test folds; returns (records, out_dir) where
-    records are (fold, path, true, predicted) """
+def train_and_test(args, out_dir):
+    """ train a new model on the training folds and predict the test folds, exactly like
+    `resnet18.py --test-folds`; the model is saved to out_dir/split/model.pth.
+    returns (labels, preds, class_to_idx, folds) """
+    config = rn.config(epochs=args.epochs)
+    np.random.seed(config.seed)
+    folds = run_extraction(cropped=config.crop_faces)
+    if args.quick:
+        folds = rn.subset_folds(folds, 2)
+    class_to_idx = {name: i for i, name in enumerate(np.unique(folds[:, :, 1]))}
+
+    test = [k - 1 for k in args.test_folds]  # cli is 1-based, folds array is 0-based
+    train = ([k - 1 for k in args.train_folds] if args.train_folds
+             else [i for i in range(config.num_folds) if i not in test])
+    print("config:", config)
+    torch.manual_seed(config.seed)  # same seed as resnet18.py --test-folds
+    labels, preds, _, _ = rn.train_test(train, test, folds, class_to_idx, config, out_dir, "split",
+                                        save_path=os.path.join(out_dir, "split", "model.pth"))
+    return labels, preds, class_to_idx, folds
+
+
+def test_saved(args):
+    """ predict the test folds with a saved model; returns (labels, preds, class_to_idx, folds) """
     model, head, config, class_to_idx = load_checkpoint(args.model)
     folds = run_extraction(cropped=config.crop_faces)  # same fixed folds the model was trained with
-    idx_to_class = {i: name for name, i in class_to_idx.items()}
-    test = sorted(set(args.test_folds))
-    rows = np.concatenate([folds[k - 1] for k in test])
-    fold_of = np.repeat(test, folds.shape[1])
-    print(f"testing {args.model} on folds {test} ({len(rows)} images, device {config.device})")
-
+    rows = np.concatenate([folds[k - 1] for k in args.test_folds])
+    print(f"testing {args.model} on folds {args.test_folds} ({len(rows)} images, device {config.device})")
     loader = DataLoader(rn.FaceDataset(rows, class_to_idx, rn.test_transform),
                         batch_size=config.batch_size, shuffle=False)  # no shuffle: predictions follow rows
     labels, preds = rn.predict(model, head, loader, config.device)
+    return labels, preds, class_to_idx, folds
+
+
+def predictions(args):
+    """ train-and-test (default) or test a saved model; writes predictions.csv and the confusion
+    matrix and returns (records, out_dir) where records are (fold, path, true, predicted) """
+    args.test_folds = sorted(set(args.test_folds))
+    out_dir = os.path.join("runs", time.strftime("%Y%m%d-%H%M%S") + "-confusions")
+    if args.model:
+        labels, preds, class_to_idx, folds = test_saved(args)
+    else:
+        labels, preds, class_to_idx, folds = train_and_test(args, out_dir)
+
+    # both paths predict the test folds in this order (test loaders never shuffle)
+    rows = np.concatenate([folds[k - 1] for k in args.test_folds])
+    fold_of = np.repeat(args.test_folds, folds.shape[1])
+    idx_to_class = {i: name for name, i in class_to_idx.items()}
     records = [(int(f), str(p), idx_to_class[int(t)], idx_to_class[int(q)])
                for f, p, t, q in zip(fold_of, rows[:, 0], labels, preds)]
 
-    out_dir = os.path.join("runs", time.strftime("%Y%m%d-%H%M%S") + "-confusions")
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "predictions.csv"), "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["fold", "path", "true", "predicted", "correct"])
         for fold, path, true, pred in records:
             writer.writerow([fold, path, true, pred, int(true == pred)])
-    rn.save_confusion_matrix(labels, preds, class_to_idx, out_dir, title=f"Test folds {test}")
+    rn.save_confusion_matrix(labels, preds, class_to_idx, out_dir, title=f"Test folds {args.test_folds}")
     return records, out_dir
 
 
@@ -151,7 +201,7 @@ def extract_pair(records, a, b, out_dir, rank):
 
 def main():
     args = parse_args()
-    records, out_dir = test_model(args)
+    records, out_dir = predictions(args)
 
     pairs = ranked_pairs(records)
     with open(os.path.join(out_dir, "top_mixups.txt"), "w") as f:
